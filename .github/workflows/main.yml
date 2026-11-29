@@ -9,7 +9,12 @@ jobs:
   build:
     name: Build APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    
+    env:
+      PIP_BREAK_SYSTEM_PACKAGES: 1
+      PIP_TRUSTED_HOST: "pypi.org files.pythonhosted.org"
+      PIP_DISABLE_PIP_VERSION_CHECK: 1
     
     steps:
       - name: Checkout code
@@ -20,11 +25,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
+          cache-dependency-path: '**/requirements.txt'
       
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
             build-essential \
             libssl-dev \
             libffi-dev \
@@ -34,23 +40,92 @@ jobs:
             git \
             zip \
             unzip \
-            openjdk-17-jdk
+            openjdk-17-jdk \
+            libsqlite3-dev \
+            libbz2-dev \
+            libreadline-dev \
+            libsqlite3-dev \
+            libncursesw5-dev \
+            xz-utils \
+            tk-dev \
+            libxml2-dev \
+            libxslt-dev \
+            libjpeg-dev \
+            libpng-dev \
+            libfreetype6-dev \
+            liblcms2-dev \
+            libwebp-dev \
+            libharfbuzz-dev \
+            libfribidi-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libegl-dev \
+            libgles2-mesa-dev \
+            libgl1-mesa-dev \
+            libglu1-mesa-dev \
+            libglu1-mesa-dev \
+            mesa-common-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            2>/dev/null | tail -20
       
-      - name: Install buildozer
+      - name: Install Rust toolchain (for cryptography)
         run: |
-          pip install --upgrade pip setuptools wheel
-          pip install buildozer
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+        shell: bash
+      
+      - name: Install Python dependencies with retry
+        run: |
+          pip install --upgrade pip setuptools wheel cython==0.29.37 --retries 3 --timeout 120
+          pip install buildozer --retries 3 --timeout 120
+      
+      - name: Cache Buildozer
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            ~/.cache/pip
+          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-
+      
+      - name: Accept Android SDK licenses
+        run: |
+          yes | sudo /home/runner/.buildozer/android/platform/android-sdk/tools/bin/sdkmanager --sdk_root=/home/runner/.buildozer/android/platform/android-sdk --licenses
+        env:
+          PIP_BREAK_SYSTEM_PACKAGES: 1
       
       - name: Build APK
         run: |
           export PIP_BREAK_SYSTEM_PACKAGES=1
-          buildozer android debug
+          export PIP_TRUSTED_HOST="pypi.org files.pythonhosted.org"
+          buildozer android debug --log_level=2
+        timeout-minutes: 60
         env:
           PIP_BREAK_SYSTEM_PACKAGES: 1
+          PIP_TRUSTED_HOST: "pypi.org files.pythonhosted.org"
+          ANDROIDSDK: ${{ github.workspace }}/.buildozer/android/platform/android-sdk
+          ANDROIDNDK: ${{ github.workspace }}/.buildozer/android/platform/android-ndk-r25b
       
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: mustaqbal-apk
           path: bin/*.apk
           retention-days: 30
+      
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ~/.buildozer/logs/
+            .buildozer/logs/
+          retention-days: 7
